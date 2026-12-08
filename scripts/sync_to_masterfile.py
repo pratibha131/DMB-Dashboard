@@ -554,7 +554,9 @@ def sync_masterfile(
                             dmb_dst_sheet.cell(r, m_i + 9, None)
 
                     existing_dt = clean_text(dmb_dst_sheet.cell(r, 21).value)
-                    if src_kpi.get("has_explicit_data_type") and src_kpi["data_type"]:
+                    if src_kpi["units"]:
+                        dmb_dst_sheet.cell(r, 21, determine_data_type(src_kpi["units"], src_kpi["target_aop"]))
+                    elif src_kpi.get("has_explicit_data_type") and src_kpi["data_type"]:
                         dmb_dst_sheet.cell(r, 21, src_kpi["data_type"])
                     elif not existing_dt and src_kpi["data_type"]:
                         dmb_dst_sheet.cell(r, 21, src_kpi["data_type"])

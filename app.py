@@ -2159,7 +2159,7 @@ def calculate_row_spans(total_rows, count):
     return spans
 
 
-def format_kpi_metric_display(val, unit="", data_type=""):
+def format_kpi_metric_display(val, unit="", data_type="", is_fractional_pct=None):
     if val is None or pd.isna(val):
         return None
     try:
@@ -2170,35 +2170,51 @@ def format_kpi_metric_display(val, unit="", data_type=""):
 
     dt_clean = str(data_type).strip().lower() if data_type and pd.notna(data_type) else ""
     unit_clean = str(unit).strip() if unit and pd.notna(unit) else ""
+    unit_lower = unit_clean.lower()
 
-    # Strict Data Type precedence from Excel
-    if dt_clean in {"whole number", "wholenumber", "integer"}:
-        eff_unit = "" if unit_clean == "%" else unit_clean
-        u_str = f" {eff_unit}" if eff_unit and eff_unit.lower() not in {"no.", "no", "nos"} else ""
-        return f"{int(round(val_f))}{u_str}".strip()
-
-    if dt_clean == "decimal":
-        eff_unit = "" if unit_clean == "%" else unit_clean
-        u_str = f" {eff_unit}" if eff_unit else ""
-        if float(val_f).is_integer():
-            return f"{int(val_f)}{u_str}".strip()
-        return f"{round(val_f, 3):,f}".rstrip("0").rstrip(".") + u_str
-
-    if dt_clean == "percentage" or unit_clean == "%":
-        if 0 < val_f <= 1.0:
+    # Units column from Excel is the primary source of truth for display formatting
+    if "%" in unit_clean or "percent" in unit_lower:
+        if is_fractional_pct is True:
             val_f *= 100
+        elif is_fractional_pct is False:
+            if 0 < abs(val_f) < 1.0:
+                val_f *= 100
+        else:
+            if 0 < abs(val_f) <= 1.5:
+                val_f *= 100
         return f"{val_f:.1f}%"
-    elif unit_clean == "Mn":
+
+    if unit_lower in {"mn", "m", "m€", "m €", "€m", "million"}:
         return f"{val_f:.2f} Mn"
-    elif unit_clean.lower() in ["no.", "no", "nos"]:
+
+    if unit_lower in {"no.", "no", "nos", "number", "count", "#"}:
         if float(val_f).is_integer():
             return f"{int(val_f)}"
         return f"{round(val_f, 3):,f}".rstrip("0").rstrip(".")
-    else:
-        suffix = f" {unit_clean}" if unit_clean else ""
+
+    if unit_clean:
+        suffix = f" {unit_clean}"
         if float(val_f).is_integer():
             return f"{int(val_f)}{suffix}"
         return f"{round(val_f, 3):,f}".rstrip("0").rstrip(".") + suffix
+
+    # Fallback to Data Type only when Units column is empty
+    if dt_clean == "percentage":
+        if is_fractional_pct is True:
+            val_f *= 100
+        elif is_fractional_pct is False:
+            if 0 < abs(val_f) < 1.0:
+                val_f *= 100
+        elif 0 < abs(val_f) <= 1.5:
+            val_f *= 100
+        return f"{val_f:.1f}%"
+
+    if dt_clean in {"whole number", "wholenumber", "integer"}:
+        return f"{int(round(val_f))}"
+
+    if float(val_f).is_integer():
+        return f"{int(val_f)}"
+    return f"{round(val_f, 3):,f}".rstrip("0").rstrip(".")
 
 
 def parse_num_and_unit(val):
@@ -3511,6 +3527,22 @@ def create_continuous_red_detail(function_name, selected_month):
     red_kpi_tables = []
     modal_kpi_options = []
 
+    def _is_kpi_fractional_pct(kpi_n):
+        if active_dmb.empty or not kpi_n:
+            return None
+        sub = active_dmb[active_dmb["kpi_name"].eq(kpi_n)]
+        if sub.empty:
+            return None
+        nums = []
+        for col_k in ("Target", "Actual"):
+            if col_k in sub.columns:
+                for v in sub[col_k].dropna():
+                    try:
+                        nums.append(abs(float(v)))
+                    except (ValueError, TypeError):
+                        pass
+        return (max(nums) <= 2.5) if nums else None
+
     def resolve_kpi_target_actual(title_name, red_name=None):
         candidates = []
         primary = red_name or title_name
@@ -3532,7 +3564,12 @@ def create_continuous_red_detail(function_name, selected_month):
                         u_val = r.get("units", "")
                         dt_val = r.get("data_type", "") if "data_type" in r else ""
                         m_val = r.get("metric_nature", "")
-                        return format_kpi_metric_display(t_val, u_val, dt_val), format_kpi_metric_display(a_val, u_val, dt_val), m_val
+                        is_frac = _is_kpi_fractional_pct(rk_name)
+                        return (
+                            format_kpi_metric_display(t_val, u_val, dt_val, is_fractional_pct=is_frac),
+                            format_kpi_metric_display(a_val, u_val, dt_val, is_fractional_pct=is_frac),
+                            m_val,
+                        )
             if not red_kpis.empty:
                 for _, r in red_kpis.iterrows():
                     rk_name = str(r.get("kpi_name", "")).strip()
@@ -3542,7 +3579,12 @@ def create_continuous_red_detail(function_name, selected_month):
                         u_val = r.get("units", "") if "units" in r else ""
                         dt_val = r.get("data_type", "") if "data_type" in r else ""
                         m_val = r.get("metric_nature", "") if "metric_nature" in r else ""
-                        return format_kpi_metric_display(t_val, u_val, dt_val), format_kpi_metric_display(a_val, u_val, dt_val), m_val
+                        is_frac = _is_kpi_fractional_pct(rk_name)
+                        return (
+                            format_kpi_metric_display(t_val, u_val, dt_val, is_fractional_pct=is_frac),
+                            format_kpi_metric_display(a_val, u_val, dt_val, is_fractional_pct=is_frac),
+                            m_val,
+                        )
             if not review_kpis.empty:
                 rev_match = review_kpis[
                     review_kpis["function_key"].eq(selected_function_key)
@@ -3556,7 +3598,12 @@ def create_continuous_red_detail(function_name, selected_month):
                         u_val = r.get("units", "") if "units" in r else ""
                         dt_val = r.get("data_type", "") if "data_type" in r else ""
                         m_val = r.get("metric_nature", "") if "metric_nature" in r else ""
-                        return format_kpi_metric_display(t_val, u_val, dt_val), format_kpi_metric_display(a_val, u_val, dt_val), m_val
+                        is_frac = _is_kpi_fractional_pct(rk_name)
+                        return (
+                            format_kpi_metric_display(t_val, u_val, dt_val, is_fractional_pct=is_frac),
+                            format_kpi_metric_display(a_val, u_val, dt_val, is_fractional_pct=is_frac),
+                            m_val,
+                        )
 
         # Pass 2: Fuzzy match
         for cand in candidates:
@@ -3569,7 +3616,12 @@ def create_continuous_red_detail(function_name, selected_month):
                         u_val = r.get("units", "")
                         dt_val = r.get("data_type", "") if "data_type" in r else ""
                         m_val = r.get("metric_nature", "")
-                        return format_kpi_metric_display(t_val, u_val, dt_val), format_kpi_metric_display(a_val, u_val, dt_val), m_val
+                        is_frac = _is_kpi_fractional_pct(rk_name)
+                        return (
+                            format_kpi_metric_display(t_val, u_val, dt_val, is_fractional_pct=is_frac),
+                            format_kpi_metric_display(a_val, u_val, dt_val, is_fractional_pct=is_frac),
+                            m_val,
+                        )
         return None, None, None
 
     def add_card(
@@ -4179,26 +4231,38 @@ def create_kpi_trend_chart(kpi_df, kpi_name, unit_str="", metric_nature="Higher 
     df_units = str(kpi_df.get("units", "").dropna().iloc[0] if not kpi_df.empty and "units" in kpi_df.columns and not kpi_df["units"].dropna().empty else "").strip()
     df_data_type = str(kpi_df.get("data_type", "").dropna().iloc[0] if not kpi_df.empty and "data_type" in kpi_df.columns and not kpi_df["data_type"].dropna().empty else "").strip().lower()
 
-    # Excel Data Type takes strict precedence
-    if df_data_type in {"whole number", "wholenumber", "integer"}:
+    # Units column from Excel is the primary source of truth
+    eff_unit = df_units or unit_str
+    eff_unit_lower = eff_unit.lower()
+    if "%" in eff_unit or "percent" in eff_unit_lower:
+        is_pct = True
+        eff_unit = "%"
+    elif eff_unit_lower in {"no.", "no", "nos", "number", "count", "#", "mn", "m", "m€", "m €", "€m", "million", "days", "k"}:
         is_pct = False
-        eff_unit = "No." if (unit_str == "%" or df_units == "%") else (unit_str or df_units or "No.")
-    elif df_data_type == "decimal":
+    elif eff_unit:
         is_pct = False
-        eff_unit = "" if (unit_str == "%" or df_units == "%") else (unit_str or df_units)
     elif df_data_type == "percentage":
         is_pct = True
         eff_unit = "%"
+    elif df_data_type in {"whole number", "wholenumber", "integer"}:
+        is_pct = False
+        eff_unit = "No."
+    elif df_data_type == "decimal":
+        is_pct = False
+        eff_unit = ""
+    elif "%" in kpi_name or "percent" in kpi_name.lower():
+        is_pct = True
+        eff_unit = "%"
     else:
-        eff_unit = unit_str if unit_str else df_units
-        if eff_unit in {"No.", "no", "nos", "Mn", "mn", "days", "k"}:
-            is_pct = False
-        elif eff_unit == "%":
-            is_pct = True
-        elif ("%" in kpi_name or "percent" in kpi_name.lower()):
-            is_pct = True
-        else:
-            is_pct = False
+        is_pct = False
+
+    series_nums = []
+    for v in pd.concat([valid_targets, valid_actuals]):
+        try:
+            series_nums.append(abs(float(v)))
+        except (ValueError, TypeError):
+            pass
+    series_is_fractional = (max(series_nums) <= 2.5) if series_nums else True
 
     lower_is_better = "lower" in str(metric_nature).lower()
 
@@ -4210,17 +4274,19 @@ def create_kpi_trend_chart(kpi_df, kpi_name, unit_str="", metric_nature="Higher 
         t_val = float(t_raw) if pd.notna(t_raw) else None
         a_val = float(a_raw) if pd.notna(a_raw) else None
 
-        if is_pct and t_val is not None and t_val <= 1.5 and t_val > 0:
-            t_disp_num = round(t_val * 100, 1)
-        elif df_data_type in {"whole number", "wholenumber", "integer"} and t_val is not None:
-            t_disp_num = int(round(t_val))
+        if is_pct and t_val is not None:
+            if series_is_fractional or (0 < abs(t_val) < 1.0):
+                t_disp_num = round(t_val * 100, 1)
+            else:
+                t_disp_num = round(t_val, 1)
         else:
             t_disp_num = round(t_val, 3) if t_val is not None else None
 
-        if is_pct and a_val is not None and a_val <= 1.5 and a_val > 0:
-            a_disp_num = round(a_val * 100, 1)
-        elif df_data_type in {"whole number", "wholenumber", "integer"} and a_val is not None:
-            a_disp_num = int(round(a_val))
+        if is_pct and a_val is not None:
+            if series_is_fractional or (0 < abs(a_val) < 1.0):
+                a_disp_num = round(a_val * 100, 1)
+            else:
+                a_disp_num = round(a_val, 1)
         else:
             a_disp_num = round(a_val, 3) if a_val is not None else None
 
@@ -4230,7 +4296,7 @@ def create_kpi_trend_chart(kpi_df, kpi_name, unit_str="", metric_nature="Higher 
         if t_disp_num is not None:
             if is_pct:
                 t_str = f"{t_disp_num:.1f}%"
-            elif df_data_type in {"whole number", "wholenumber", "integer"} or float(t_disp_num).is_integer():
+            elif float(t_disp_num).is_integer():
                 t_str = f"{int(round(t_disp_num))}"
             else:
                 t_str = f"{round(t_disp_num, 3):,f}".rstrip("0").rstrip(".")
@@ -4241,7 +4307,7 @@ def create_kpi_trend_chart(kpi_df, kpi_name, unit_str="", metric_nature="Higher 
         if a_disp_num is not None:
             if is_pct:
                 a_str = f"{a_disp_num:.1f}%"
-            elif df_data_type in {"whole number", "wholenumber", "integer"} or float(a_disp_num).is_integer():
+            elif float(a_disp_num).is_integer():
                 a_str = f"{int(round(a_disp_num))}"
             else:
                 a_str = f"{round(a_disp_num, 3):,f}".rstrip("0").rstrip(".")
@@ -4575,30 +4641,29 @@ def create_function_kpis_table_detail(function_name, selected_month):
         className="fn-stat-cards-grid",
     )
 
-    # Format helpers
-    def format_val_str(val, unit, is_pct_hint=False, data_type_hint=""):
+    # Format helpers (Units column from Excel is the primary source of truth)
+    def format_val_str(val, unit, is_pct_hint=False, is_fractional_hint=None):
         if val is None or pd.isna(val) or str(val).strip() in {"", "nan", "None", "—"}:
             return "—"
         try:
             num = float(val)
-            dt_hint = str(data_type_hint).strip().lower() if data_type_hint else ""
-            if dt_hint in {"whole number", "wholenumber", "integer"}:
-                return f"{int(round(num))}"
-            if dt_hint == "decimal":
-                if float(num).is_integer():
-                    return f"{int(num)}"
-                return f"{round(num, 3):,f}".rstrip("0").rstrip(".")
-            if is_pct_hint or dt_hint == "percentage" or str(unit).strip() == "%":
-                if abs(num) <= 1.5 and abs(num) > 0:
-                    return f"{num * 100:.1f}%"
+            u_clean = str(unit).strip() if unit else ""
+            u_lower = u_clean.lower()
+            if is_pct_hint or "%" in u_clean or "percent" in u_lower:
+                if is_fractional_hint is True:
+                    num = num * 100.0
+                elif is_fractional_hint is False:
+                    if 0 < abs(num) < 1.0:
+                        num = num * 100.0
                 else:
-                    return f"{num:.1f}%"
-            elif str(unit).strip() == "Mn":
+                    if 0 < abs(num) <= 1.5:
+                        num = num * 100.0
+                return f"{num:.1f}%"
+            if u_lower in {"mn", "m", "m€", "m €", "€m", "million"}:
                 return f"€{num:,.2f}M" if num >= 0 else f"-€{abs(num):,.2f}M"
-            elif float(num).is_integer():
+            if float(num).is_integer():
                 return f"{int(num)}"
-            else:
-                return f"{round(num, 3):,f}".rstrip("0").rstrip(".")
+            return f"{round(num, 3):,f}".rstrip("0").rstrip(".")
         except (ValueError, TypeError):
             return str(val)
 
@@ -4632,33 +4697,49 @@ def create_function_kpis_table_detail(function_name, selected_month):
         dt_val = _first_valid(k_recs, "data_type")
 
         unit_clean = str(unit_val).strip()
+        unit_lower = unit_clean.lower()
         dt_clean = str(dt_val).strip().lower()
         k_lower = k_name.lower()
 
-        # Excel Data Type takes strict precedence
-        if dt_clean in {"whole number", "wholenumber", "integer"}:
+        # Excel Units column takes strict precedence over Data Type
+        if "%" in unit_clean or "percent" in unit_lower:
+            is_pct = True
+            effective_unit = "%"
+        elif unit_lower in {"no.", "no", "nos", "number", "count", "#", "mn", "m", "m€", "m €", "€m", "million", "days", "k"}:
             is_pct = False
-            effective_unit = "No." if unit_clean == "%" or not unit_clean else unit_clean
-        elif dt_clean == "decimal":
+            effective_unit = unit_clean
+        elif unit_clean:
             is_pct = False
-            effective_unit = "" if unit_clean == "%" else unit_clean
+            effective_unit = unit_clean
         elif dt_clean == "percentage":
             is_pct = True
             effective_unit = "%"
-        elif unit_clean in {"No.", "no", "nos", "Mn", "mn", "days", "k"}:
+        elif dt_clean in {"whole number", "wholenumber", "integer"}:
             is_pct = False
-            effective_unit = unit_clean
-        elif unit_clean == "%":
-            is_pct = True
-            effective_unit = "%"
-        elif ("%" in k_name or "percent" in k_lower):
+            effective_unit = "No."
+        elif dt_clean == "decimal":
+            is_pct = False
+            effective_unit = ""
+        elif "%" in k_name or "percent" in k_lower:
             is_pct = True
             effective_unit = "%"
         else:
             is_pct = False
-            effective_unit = unit_clean
+            effective_unit = ""
 
-        aop_fmt = format_val_str(aop_val, effective_unit, is_pct, dt_clean)
+        # Detect whether this percentage KPI stores monthly numbers as 0-1 fractions or 0-100 points
+        series_nums = []
+        for rec in k_recs:
+            for col_k in ("Target", "Actual"):
+                rv = rec.get(col_k)
+                if rv is not None and pd.notna(rv):
+                    try:
+                        series_nums.append(abs(float(rv)))
+                    except (ValueError, TypeError):
+                        pass
+        series_is_fractional = (max(series_nums) <= 2.5) if series_nums else True
+
+        aop_fmt = format_val_str(aop_val, effective_unit, is_pct, is_fractional_hint=None)
         target_aop_display = f"{op_val} {aop_fmt}".strip() if op_val else aop_fmt
         nature_display = f"{effective_unit} · {nature_val}".strip(" ·") if effective_unit or nature_val else ""
 
@@ -4740,7 +4821,7 @@ def create_function_kpis_table_detail(function_name, selected_month):
         for m in all_months:
             m_rec = k_by_m.get(m)
             m_tgt = m_rec.get("Target") if m_rec is not None else None
-            t_str = format_val_str(m_tgt, effective_unit, is_pct, dt_clean)
+            t_str = format_val_str(m_tgt, effective_unit, is_pct, is_fractional_hint=series_is_fractional)
             is_cur = (m == selected_month)
             td_cls = "fn-trend-td fn-trend-tgt-cell" + (" fn-cell-selected-month" if is_cur else "")
             target_td_cells.append(
@@ -4758,7 +4839,7 @@ def create_function_kpis_table_detail(function_name, selected_month):
             m_rec = k_by_m.get(m)
             m_act = m_rec.get("Actual") if m_rec is not None else None
             m_st = m_rec.get("status", "No Data") if m_rec is not None else "No Data"
-            a_str = format_val_str(m_act, effective_unit, is_pct, dt_clean)
+            a_str = format_val_str(m_act, effective_unit, is_pct, is_fractional_hint=series_is_fractional)
             is_cur = (m == selected_month)
 
             if m_st == "Met":
@@ -4865,7 +4946,15 @@ _ATTR_NAME_MAP = {
     "cellPadding": "cellpadding",
     "cellSpacing": "cellspacing",
 }
-_IGNORED_DASH_PROPS = {"n_clicks", "n_clicks_timestamp", "key", "loading_state", "disable_n_clicks"}
+_IGNORED_DASH_PROPS = {
+    "n_clicks",
+    "n_clicks_timestamp",
+    "key",
+    "loading_state",
+    "disable_n_clicks",
+    "available_properties",
+    "available_wildcard_properties",
+}
 
 
 def render_dash_to_html(node):
