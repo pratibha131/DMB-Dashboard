@@ -101,7 +101,17 @@ MASTERFILE_PATH = find_masterfile()
 # =========================================================
 
 import sharepoint_sync
+import email_sync
 import data_loader
+
+# On cloud restarts / cold starts (Azure App Service), synchronously pull the latest
+# live-synced workbooks from GitHub main BEFORE loading data so the very first page load
+# never serves a stale container deployment snapshot.
+if os.environ.get("WEBSITE_SITE_NAME") or not (BASE_DIR / ".git").exists():
+    try:
+        email_sync.bootstrap_latest_from_github()
+    except Exception as _boot_err:
+        print(f"[Startup Bootstrap Notice] {_boot_err}")
 
 _data_store = data_loader.get_data_store()
 _data_store.reload()
@@ -1205,11 +1215,15 @@ def get_function_rca_data(force_reload=False):
     file changes or when the previous read failed (for example because the
     workbook was open in Excel), so no app restart is needed.
     """
-    cached_data = _function_rca_cache["data"]
-    if not force_reload and cached_data is not None and not cached_data.get("error"):
-        return cached_data
-
     signature = data_folder_signature()
+    cached_data = _function_rca_cache["data"]
+    if (
+        not force_reload
+        and cached_data is not None
+        and not cached_data.get("error")
+        and _function_rca_cache["signature"] == signature
+    ):
+        return cached_data
 
     with _function_rca_lock:
         cached_data = _function_rca_cache["data"]
@@ -1355,6 +1369,13 @@ server = app.server
 @server.after_request
 def compress_dash_response(response):
     try:
+        # Prevent browsers from caching dynamic dashboard layout / callback payloads across sessions
+        req_path = flask_request.path or ""
+        if req_path in ("/", "/_dash-layout", "/_dash-update-component"):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+            response.headers["Expires"] = "0"
+
         if (
             response.status_code == 200
             and not response.direct_passthrough
@@ -5028,6 +5049,7 @@ def get_dmb_modals_preloaded_payload(month_value):
         }
     return {
         "month": month_value,
+        "sig": get_sync_signature_token(),
         "cards_html": cards_html,
         "rca": rca_map,
         "gauge": gauge_map,
@@ -5215,6 +5237,7 @@ threading.Thread(target=warmup_cache, daemon=True).start()
 # =========================================================
 
 def serve_layout():
+    _sig_ttl_cache["ts"] = 0.0
     active_mpr = get_active_mpr_data()
     active_dmb = get_active_dmb_data()
     active_strat = get_active_rca_actions()
@@ -5725,12 +5748,14 @@ app.layout = serve_layout
     prevent_initial_call=True,
 )
 def handle_live_sync_trigger(n_intervals, current_sync_state=None):
-    # Cross-worker deterministic file-signature check (avoids multi-worker timestamp ping-pong)
+    # Cross-worker deterministic file-signature check (bypass 1.5s TTL so disk updates are seen immediately)
+    _sig_ttl_cache["ts"] = 0.0
     current_sig = get_sync_signature_token()
     prev_sig = (current_sync_state or {}).get("sig", "")
 
     if current_sig and current_sig != prev_sig:
         _data_store.reload()
+        get_function_rca_data(force_reload=True)
         return {"sig": current_sig, "ts": time.time(), "auto": True}
 
     return no_update
@@ -5846,7 +5871,7 @@ app.clientside_callback(
             if (activeM && payload[activeM]) {
                 window.__dmbModalsPreloaded = payload[activeM];
                 if (typeof window.__dmbApplyMonthInstant === 'function') {
-                    window.__dmbApplyMonthInstant(activeM);
+                    window.__dmbApplyMonthInstant(activeM, true);
                 }
             } else if (payload.rca && payload.gauge) {
                 window.__dmbModalsPreloaded = payload;

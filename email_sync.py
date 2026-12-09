@@ -430,11 +430,13 @@ def push_to_github_if_configured(filename: str, content: bytes) -> bool:
     return False
 
 
-def pull_from_github_if_updated() -> List[str]:
+def pull_from_github_if_updated(force_bootstrap: bool = False) -> Tuple[int, List[str]]:
     """
     Checks if any canonical workbook on GitHub main branch has a brand-new blob SHA
     that this instance has not seen yet. If so, downloads it atomically into data/.
-    This ensures Azure hot-reloads files pushed from laptop OneDrive without server restarts.
+    When force_bootstrap=True (Azure container cold start), always syncs any file whose
+    remote SHA on main differs from local disk so overnight restarts never serve stale
+    container image snapshots.
     """
     _init_sync_state()
     token = _get_github_token()
@@ -462,14 +464,14 @@ def pull_from_github_if_updated() -> List[str]:
         api_url = f"https://api.github.com/repos/{repo}/contents/{quoted_path}?ref=main"
         try:
             req = urllib.request.Request(api_url, headers=headers)
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with urllib.request.urlopen(req, timeout=8) as resp:
                 meta = json.loads(resp.read().decode("utf-8"))
                 remote_sha = meta.get("sha", "")
                 if not remote_sha or remote_sha == local_sha:
                     continue
 
                 seen_shas = _sync_state.setdefault("seen_blob_shas", {}).setdefault(filename, [])
-                if remote_sha in seen_shas:
+                if not force_bootstrap and remote_sha in seen_shas:
                     # Remote has an older SHA that we already superseded locally
                     continue
 
@@ -480,8 +482,11 @@ def pull_from_github_if_updated() -> List[str]:
                 if content_b64:
                     raw_bytes = base64.b64decode(content_b64)
                 elif dl_url:
-                    dl_req = urllib.request.Request(dl_url, headers={"User-Agent": "DMB-Dashboard-Sync"})
-                    with urllib.request.urlopen(dl_req, timeout=15) as dl_resp:
+                    dl_headers = {"User-Agent": "DMB-Dashboard-Sync"}
+                    if token:
+                        dl_headers["Authorization"] = f"token {token}"
+                    dl_req = urllib.request.Request(dl_url, headers=dl_headers)
+                    with urllib.request.urlopen(dl_req, timeout=12) as dl_resp:
                         raw_bytes = dl_resp.read()
 
                 if raw_bytes and raw_bytes.startswith(XLSX_MAGIC):
@@ -493,6 +498,56 @@ def pull_from_github_if_updated() -> List[str]:
             logger.debug("GitHub poll check notice for %s: %s", filename, e)
 
     return len(updated_files), updated_files
+
+
+def bootstrap_latest_from_github() -> Tuple[int, List[str]]:
+    """
+    Synchronous startup bootstrap for cloud containers (e.g. Azure App Service).
+    Uses a cross-process lock so only one Gunicorn worker pulls from GitHub main
+    while sibling workers wait briefly and then read the freshly synced data/ files.
+    """
+    lock_path = DATA_DIR / ".bootstrap.lock"
+    marker_path = DATA_DIR / ".bootstrap.done"
+    fh = None
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(lock_path, "a+b")
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+
+        # If a sibling worker already bootstrapped within the last 30 seconds, skip duplicate API calls
+        if marker_path.exists() and (time.time() - marker_path.stat().st_mtime) < 30:
+            return 0, []
+
+        count, files = pull_from_github_if_updated(force_bootstrap=True)
+        try:
+            marker_path.write_text(str(time.time()), encoding="utf-8")
+        except Exception:
+            pass
+        return count, files
+    except Exception as e:
+        logger.debug("Startup GitHub bootstrap notice: %s", e)
+        return 0, []
+    finally:
+        if fh is not None:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except Exception:
+                pass
+            try:
+                fh.close()
+            except Exception:
+                pass
 
 
 def load_mailbox_config() -> dict:
@@ -703,14 +758,15 @@ def sync_once(resolve_target: Callable[[str], Path] | None = None) -> Tuple[int,
                         if prev_email_ts > 0 and email_ts > 0 and email_ts < prev_email_ts:
                             logger.debug("Skipping older email attachment for %s (email_ts < prev_email_ts)", target_name)
                             continue
-                        try:
-                            disk_mtime = target.stat().st_mtime
-                            # If email is older than the file on disk by > 2 minutes and was already seen, skip overwrite
-                            if email_ts > 0 and email_ts < (disk_mtime - 120):
-                                logger.debug("Skipping historical seen email for %s (older than local disk file)", target_name)
-                                continue
-                        except Exception:
-                            pass
+                        if prev_email_ts > 0:
+                            try:
+                                disk_mtime = target.stat().st_mtime
+                                # Only compare against disk_mtime when we have real sync state (not a freshly unpacked container)
+                                if email_ts > 0 and email_ts < (disk_mtime - 120):
+                                    logger.debug("Skipping historical seen email for %s (older than local disk file)", target_name)
+                                    continue
+                            except Exception:
+                                pass
 
                     # Extra guard for Masterfile: never let an old Masterfile email overwrite a newer Functional/Strategic consolidation
                     if target_name == TARGET_FILENAMES["masterfile"] and target.exists():

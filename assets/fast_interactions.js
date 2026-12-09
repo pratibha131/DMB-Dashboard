@@ -94,7 +94,7 @@
             var entry = preloaded.rca[functionName];
             var pTitle = entry.title || (functionName + ' — Root Cause Analysis');
             var pMonth = entry.month || '';
-            var renderKey = (preloaded.month || '') + '::' + functionName;
+            var renderKey = (preloaded.month || '') + '::' + (preloaded.sig || '') + '::' + functionName;
 
             if (rcaBody.getAttribute('data-rendered-key') !== renderKey) {
                 rcaBody.innerHTML = entry.html || '';
@@ -180,7 +180,7 @@
         if (preloaded && preloaded.gauge && preloaded.gauge[functionName]) {
             var entry = preloaded.gauge[functionName];
             var pTitle = entry.title || (functionName + ' — Function KPI Performance Review');
-            var renderKey = (preloaded.month || '') + '::' + functionName;
+            var renderKey = (preloaded.month || '') + '::' + (preloaded.sig || '') + '::' + functionName;
 
             if (gaugeBody.getAttribute('data-rendered-key') !== renderKey) {
                 gaugeBody.innerHTML = entry.html || '';
@@ -334,7 +334,7 @@
     }
     window.__dmbSyncOpenModalsFromStore = scheduleSync;
 
-    window.__dmbApplyMonthInstant = function (monthStr) {
+    window.__dmbApplyMonthInstant = function (monthStr, forceRender) {
         if (!monthStr) return;
         window.__dmbCurrentMonth = monthStr;
         var allStore = window.__dmbAllMonthsStore;
@@ -342,9 +342,11 @@
         if (monthData) {
             window.__dmbModalsPreloaded = monthData;
             var cardsContainer = document.getElementById('function-cards-container');
-            if (cardsContainer && monthData.cards_html && cardsContainer.getAttribute('data-rendered-month') !== monthStr) {
+            var renderKey = monthStr + '::' + (monthData.sig || '');
+            if (cardsContainer && monthData.cards_html && (forceRender || cardsContainer.getAttribute('data-rendered-key') !== renderKey)) {
                 cardsContainer.innerHTML = monthData.cards_html;
                 cardsContainer.setAttribute('data-rendered-month', monthStr);
+                cardsContainer.setAttribute('data-rendered-key', renderKey);
             }
             scheduleSync();
         }
