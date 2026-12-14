@@ -630,11 +630,14 @@ KPI_NAME_STOPWORDS = {
 
 
 def kpi_name_tokens(value):
-    return {
-        token
-        for token in function_key(value).split()
-        if token not in KPI_NAME_STOPWORDS
-    }
+    tokens = set()
+    for token in function_key(value).split():
+        if token in KPI_NAME_STOPWORDS:
+            continue
+        if len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
+            token = token[:-1]
+        tokens.add(token)
+    return tokens
 
 
 def kpi_names_match(first_name, second_name):
