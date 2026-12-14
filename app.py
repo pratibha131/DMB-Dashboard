@@ -1239,9 +1239,6 @@ def get_function_rca_data(force_reload=False):
         return _function_rca_cache["data"]
 
 
-get_function_rca_data()
-
-
 def get_dynamic_reporting_months(data=None, rca_actions_df=None, reference_date=None):
     """
     Returns (available_months, default_month) dynamically:
@@ -1364,6 +1361,11 @@ import gzip
 from flask import request as flask_request
 
 server = app.server
+
+
+@server.route("/health")
+def health_check():
+    return ("ok", 200, {"Cache-Control": "no-store"})
 
 
 @server.after_request
@@ -5202,6 +5204,8 @@ def get_mpr_kpis_breakdown_modal_content(month_value, filter_type="all"):
 
 def warmup_cache():
     try:
+        # Let Gunicorn bind & serve the initial user request with zero GIL contention first
+        time.sleep(2.5)
         active_mpr = get_active_mpr_data()
         active_dmb = get_active_dmb_data()
         active_strat = get_active_rca_actions()
@@ -5215,8 +5219,9 @@ def warmup_cache():
             get_dmb_function_cards_content(m_str)
             get_dmb_modals_preloaded_payload(m_str)
             get_rca_table_content(m_str)
+            time.sleep(0.05)
 
-        # 2. Warm up all months in memory with zero sleep delay for instant month switching
+        # 2. Warm up remaining historical months gently so live requests stay instant
         all_months = sorted(set(mpr_months + dmb_months))
         for m in all_months:
             m_str = m.strftime("%Y-%m-%d")
@@ -5224,6 +5229,7 @@ def warmup_cache():
             get_dmb_function_cards_content(m_str)
             get_dmb_modals_preloaded_payload(m_str)
             get_rca_table_content(m_str)
+            time.sleep(0.05)
         get_all_months_dmb_preloaded_payload()
     except Exception as e:
         print(f"[Cache Warmup Notice] {e}")
@@ -5250,7 +5256,11 @@ def serve_layout():
 
     mpr_init = get_mpr_dashboard_content(mpr_str)
     dmb_init_cards = get_dmb_function_cards_content(dmb_str)
-    dmb_init_modals_payload = get_all_months_dmb_preloaded_payload()
+    # Render ONLY the active month on initial page load (<2s cold start, prevents 504 timeout);
+    # remaining historical months load asynchronously 1.5s after page render via dmb-bg-preload-interval.
+    dmb_init_modals_payload = {
+        dmb_str: get_dmb_modals_preloaded_payload(dmb_str),
+    }
     rca_init_table, rca_init_month = get_rca_table_content(mpr_str)
 
     return html.Div(
@@ -5284,6 +5294,8 @@ def serve_layout():
             dcc.Store(id="one-pager-download-state"),
             dcc.Store(id="dmb-modals-preloaded-store", storage_type="memory", data=dmb_init_modals_payload),
             dcc.Store(id="dmb-modals-sync-dummy", storage_type="memory"),
+            dcc.Store(id="dmb-ondemand-month-req", storage_type="memory"),
+            dcc.Interval(id="dmb-bg-preload-interval", interval=1500, n_intervals=0, max_intervals=1),
             dcc.Store(id="active-rca-modal-state", storage_type="memory", data={"is_open": False, "function": None, "month": None}),
             dcc.Store(id="active-gauge-modal-state", storage_type="memory", data={"is_open": False, "function": None, "selected_kpi": None, "month": None}),
             dcc.Store(id="active-mpr-breakdown-modal-state", storage_type="memory", data={"is_open": False, "filter": "outside", "month": None}),
@@ -5787,6 +5799,7 @@ app.clientside_callback(
         var selMonth = dmbVal || mprVal;
         var outMpr = nu;
         var outDmb = nu;
+        var outReq = nu;
         if (ctx && ctx.triggered && ctx.triggered.length > 0) {
             var trig = ctx.triggered[0].prop_id.split('.')[0];
             if (trig === 'mpr-month-filter' && mprVal) {
@@ -5797,14 +5810,24 @@ app.clientside_callback(
                 if (dmbVal !== mprVal) outMpr = dmbVal;
             }
         }
-        if (selMonth && typeof window.__dmbApplyMonthInstant === 'function') {
-            window.__dmbApplyMonthInstant(selMonth);
+        if (selMonth) {
+            var allStore = window.__dmbAllMonthsStore || {};
+            if (allStore[selMonth]) {
+                if (typeof window.__dmbApplyMonthInstant === 'function') {
+                    window.__dmbApplyMonthInstant(selMonth);
+                }
+            } else {
+                // Month switched before background preload completed -> fetch just this month fast
+                window.__dmbCurrentMonth = selMonth;
+                outReq = selMonth;
+            }
         }
-        return [outMpr, outDmb];
+        return [outMpr, outDmb, outReq];
     }
     """,
     Output("mpr-month-filter", "value"),
     Output("dmb-month-filter", "value"),
+    Output("dmb-ondemand-month-req", "data"),
     Input("mpr-month-filter", "value"),
     Input("dmb-month-filter", "value"),
     prevent_initial_call=True,
@@ -5891,10 +5914,18 @@ app.clientside_callback(
 
 @app.callback(
     Output("dmb-modals-preloaded-store", "data"),
+    Input("dmb-bg-preload-interval", "n_intervals"),
     Input("live-sync-state-store", "data"),
+    Input("dmb-ondemand-month-req", "data"),
+    State("dmb-modals-preloaded-store", "data"),
     prevent_initial_call=True,
 )
-def refresh_dmb_preloaded_store(sync_data=None):
+def refresh_dmb_preloaded_store(bg_n=None, sync_data=None, ondemand_month=None, existing_store=None):
+    trig_id = getattr(dash.ctx, "triggered_id", None)
+    if trig_id == "dmb-ondemand-month-req" and ondemand_month:
+        merged = dict(existing_store or {})
+        merged[ondemand_month] = get_dmb_modals_preloaded_payload(ondemand_month)
+        return merged
     return get_all_months_dmb_preloaded_payload()
 
 

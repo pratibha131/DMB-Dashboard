@@ -48,11 +48,11 @@ STATE_FILE = BASE_DIR / ".email_sync_state.json"
 
 XLSX_MAGIC = b"PK\x03\x04"
 
-# Canonical file names expected in data/
+# Canonical file names expected in data/ (pull sources BEFORE masterfile so mtime stays consistent)
 TARGET_FILENAMES = {
-    "masterfile": "Masterfile_DMB_Dashboard.xlsx",
     "functional_review": "Functional DMB Review Sheets.xlsx",
     "strategic_execution": "Strategic Execution Dashboard.xlsx",
+    "masterfile": "Masterfile_DMB_Dashboard.xlsx",
 }
 
 
@@ -464,7 +464,7 @@ def pull_from_github_if_updated(force_bootstrap: bool = False) -> Tuple[int, Lis
         api_url = f"https://api.github.com/repos/{repo}/contents/{quoted_path}?ref=main"
         try:
             req = urllib.request.Request(api_url, headers=headers)
-            with urllib.request.urlopen(req, timeout=8) as resp:
+            with urllib.request.urlopen(req, timeout=5) as resp:
                 meta = json.loads(resp.read().decode("utf-8"))
                 remote_sha = meta.get("sha", "")
                 if not remote_sha or remote_sha == local_sha:
@@ -486,7 +486,7 @@ def pull_from_github_if_updated(force_bootstrap: bool = False) -> Tuple[int, Lis
                     if token:
                         dl_headers["Authorization"] = f"token {token}"
                     dl_req = urllib.request.Request(dl_url, headers=dl_headers)
-                    with urllib.request.urlopen(dl_req, timeout=12) as dl_resp:
+                    with urllib.request.urlopen(dl_req, timeout=10) as dl_resp:
                         raw_bytes = dl_resp.read()
 
                 if raw_bytes and raw_bytes.startswith(XLSX_MAGIC):
@@ -496,6 +496,16 @@ def pull_from_github_if_updated(force_bootstrap: bool = False) -> Tuple[int, Lis
                         logger.info("Hot-pulled updated data/%s from GitHub (SHA %s)", filename, remote_sha[:7])
         except Exception as e:
             logger.debug("GitHub poll check notice for %s: %s", filename, e)
+
+    # Keep masterfile mtime >= source mtimes when bootstrapped from GitHub so data_loader
+    # does not needlessly trigger a redundant 15-second openpyxl rebuild on cold start.
+    if force_bootstrap:
+        try:
+            master_p = DATA_DIR / TARGET_FILENAMES["masterfile"]
+            if master_p.exists():
+                os.utime(master_p, None)
+        except Exception:
+            pass
 
     return len(updated_files), updated_files
 

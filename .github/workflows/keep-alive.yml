@@ -1,0 +1,14 @@
+name: Keep Azure Dashboard Warm
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Azure App Service health endpoint
+        run: |
+          curl -fsS --max-time 25 --retry 2 "https://dmb-dashboard-cse6bthbefeghvep.southeastasia-01.azurewebsites.net/health" || true

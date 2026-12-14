@@ -641,6 +641,9 @@ class SharePointSyncManager:
 
         def _poller():
             logger.info("SharePoint Live Sync background poller active (pid=%d).", os.getpid())
+            # Yield briefly after process boot so the first HTTP page load gets 100% CPU without GIL contention
+            if self._stop_event.wait(8.0):
+                return
             try:
                 self.sync_once(force_remote=True)
             except Exception as e:
