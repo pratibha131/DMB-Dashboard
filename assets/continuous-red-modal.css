@@ -768,6 +768,12 @@
     font-weight: 700;
 }
 
+.rca-resolved-text {
+    color: #168b69 !important;
+    font-style: italic;
+    font-weight: 700;
+}
+
 .rca-dash-text {
     color: #64748b;
     font-weight: 600;
