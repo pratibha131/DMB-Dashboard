@@ -2472,18 +2472,11 @@ def create_kpi_rca_card(
     else:
         causes_df = pd.DataFrame()
 
-    # Prepare Actions DataFrame (separate open vs resolved/closed actions)
+    # Prepare Actions DataFrame (include all actions from Excel with exact Root Cause, Action Description, Owner, Status)
     if actions_to_show is not None and not actions_to_show.empty:
-        if "status" in actions_to_show.columns:
-            closed_mask = actions_to_show["status"].apply(is_closed_action_status)
-            open_actions = actions_to_show[~closed_mask].copy().reset_index(drop=True)
-            closed_actions = actions_to_show[closed_mask].copy().reset_index(drop=True)
-        else:
-            open_actions = actions_to_show.copy().reset_index(drop=True)
-            closed_actions = pd.DataFrame()
+        all_actions = actions_to_show.copy().reset_index(drop=True)
     else:
-        open_actions = pd.DataFrame()
-        closed_actions = pd.DataFrame()
+        all_actions = pd.DataFrame()
 
     # Header Row 1: Top Categories (Top Causes = 2 cols, Corrective Action = 4 cols)
     thead_row_1 = html.Tr(
@@ -2513,12 +2506,12 @@ def create_kpi_rca_card(
         ]
     )
 
-    # Match each open Action to its most relevant Cause
+    # Match each Action to its most relevant Cause
     matched_actions_by_cause = {c_i: [] for c_i in range(len(causes_df))}
     assigned_action_indices = set()
 
-    if not causes_df.empty and not open_actions.empty:
-        for a_idx, a_row in open_actions.iterrows():
+    if not causes_df.empty and not all_actions.empty:
+        for a_idx, a_row in all_actions.iterrows():
             rc_text = a_row.get("root_cause", "")
             a_desc = a_row.get("corrective_action", "")
             best_c_idx = None
@@ -2533,27 +2526,8 @@ def create_kpi_rca_card(
                 matched_actions_by_cause[best_c_idx].append(a_row)
                 assigned_action_indices.add(a_idx)
 
-    # Match each resolved/closed Action to its most relevant Cause
-    matched_closed_by_cause = {c_i: [] for c_i in range(len(causes_df))}
-    if not causes_df.empty and not closed_actions.empty:
-        for _, a_row in closed_actions.iterrows():
-            rc_text = a_row.get("root_cause", "")
-            a_desc = a_row.get("corrective_action", "")
-            best_c_idx = None
-            best_sc = 0.19
-            for c_idx, c_row in causes_df.iterrows():
-                c_text = c_row.get("cause", "")
-                sc = compute_cause_action_match_score(c_text, rc_text, a_desc)
-                if sc > best_sc:
-                    best_sc = sc
-                    best_c_idx = c_idx
-            if best_c_idx is not None:
-                matched_closed_by_cause[best_c_idx].append(a_row)
-
-    all_actions_resolved = open_actions.empty and not closed_actions.empty
-
     unmatched_actions = [
-        open_actions.iloc[a_i] for a_i in range(len(open_actions))
+        all_actions.iloc[a_i] for a_i in range(len(all_actions))
         if a_i not in assigned_action_indices
     ]
 
@@ -2565,7 +2539,6 @@ def create_kpi_rca_card(
             c_text = clean_cell_text(c_row.get("cause", "")) or "—"
             c_impact = format_impact_badge(c_row.get("impact_percent"))
             c_actions = matched_actions_by_cause.get(c_idx, [])
-            c_closed = matched_closed_by_cause.get(c_idx, [])
 
             if c_actions:
                 for sub_i, a_row in enumerate(c_actions):
@@ -2608,29 +2581,6 @@ def create_kpi_rca_card(
                     row_cells.append(html.Td(a_owner, className="rca-recovery-cell text-center rca-owner-text"))
                     row_cells.append(html.Td(a_status_pill, className="rca-recovery-cell text-center"))
                     tbody_rows.append(html.Tr(row_cells, className="rca-recovery-row"))
-            elif c_closed or all_actions_resolved:
-                # Action(s) for this cause have been resolved -> show green resolved message
-                resolved_owners = []
-                for cr in c_closed:
-                    own = clean_cell_text(cr.get("owner", ""))
-                    if own and own.lower() not in {"not assigned", "none", "—", "-"} and own not in resolved_owners:
-                        resolved_owners.append(own)
-                owner_disp = ", ".join(resolved_owners) if resolved_owners else "—"
-                row_cells = [
-                    html.Td(c_text, className="rca-recovery-cell rca-cause-text"),
-                    html.Td(c_impact, className="rca-recovery-cell text-center rca-col-impact-cell"),
-                    html.Td(
-                        "This Action Has been Resolved",
-                        colSpan=2,
-                        className="rca-recovery-cell rca-action-text rca-resolved-text",
-                    ),
-                    html.Td(owner_disp, className="rca-recovery-cell text-center rca-owner-text"),
-                    html.Td(
-                        html.Span("Resolved", className="action-status-pill action-status-completed"),
-                        className="rca-recovery-cell text-center",
-                    ),
-                ]
-                tbody_rows.append(html.Tr(row_cells, className="rca-recovery-row"))
             else:
                 # No action matched for this cause -> write No Corrective Action provided in RED
                 row_cells = [
@@ -2677,8 +2627,8 @@ def create_kpi_rca_card(
             tbody_rows.append(html.Tr(row_cells, className="rca-recovery-row"))
 
     # Case 2: Causes are empty, actions exist
-    elif not open_actions.empty:
-        for _, a_row in open_actions.iterrows():
+    elif not all_actions.empty:
+        for _, a_row in all_actions.iterrows():
             a_desc = clean_cell_text(a_row.get("corrective_action", ""))
             while a_desc and a_desc[0] in {";", "-", "–", "—", ":", " ", "\t"}:
                 a_desc = a_desc[1:].strip()
@@ -2706,30 +2656,6 @@ def create_kpi_rca_card(
                 html.Td(a_status_pill, className="rca-recovery-cell text-center"),
             ]
             tbody_rows.append(html.Tr(row_cells, className="rca-recovery-row"))
-
-    # Case 2B: Causes are empty, all actions are resolved/closed
-    elif not closed_actions.empty:
-        resolved_owners = []
-        for _, cr in closed_actions.iterrows():
-            own = clean_cell_text(cr.get("owner", ""))
-            if own and own.lower() not in {"not assigned", "none", "—", "-"} and own not in resolved_owners:
-                resolved_owners.append(own)
-        owner_disp = ", ".join(resolved_owners) if resolved_owners else "—"
-        row_cells = [
-            html.Td("No RCA provided", className="rca-recovery-cell rca-cause-text rca-missing-text"),
-            html.Td("—", className="rca-recovery-cell text-center rca-col-impact-cell rca-dash-text"),
-            html.Td(
-                "This Action Has been Resolved",
-                colSpan=2,
-                className="rca-recovery-cell rca-action-text rca-resolved-text",
-            ),
-            html.Td(owner_disp, className="rca-recovery-cell text-center rca-owner-text"),
-            html.Td(
-                html.Span("Resolved", className="action-status-pill action-status-completed"),
-                className="rca-recovery-cell text-center",
-            ),
-        ]
-        tbody_rows.append(html.Tr(row_cells, className="rca-recovery-row"))
 
     # Case 3: Both Causes and Actions are empty
     else:
