@@ -3918,15 +3918,15 @@ def create_imperative_chart(current_data):
     ].to_numpy()
 
     met_texts = [
-        f"Met<br><b>{int(m)}</b>" if m > 0 else ""
+        f"<b>{int(m)}</b>" if m > 0 else ""
         for m in summary["met"]
     ]
     not_met_texts = [
-        f"Not met<br><b>{int(nm)}</b>" if nm > 0 else ""
+        f"<b>{int(nm)}</b>" if nm > 0 else ""
         for nm in summary["not_met"]
     ]
     not_filled_texts = [
-        f"Not filled<br><b>{int(nf)}</b>" if nf > 0 else ""
+        f"<b>{int(nf)}</b>" if nf > 0 else ""
         for nf in summary["not_filled"]
     ]
 
@@ -3956,7 +3956,7 @@ def create_imperative_chart(current_data):
             insidetextanchor="middle",
             textangle=0,
             constraintext="none",
-            textfont={"size": 10.5, "color": "#ffffff", "family": "Segoe UI"},
+            textfont={"size": 13, "color": "#ffffff", "family": "Segoe UI"},
             hovertemplate=hover_tmpl,
         )
     )
@@ -3976,7 +3976,7 @@ def create_imperative_chart(current_data):
             insidetextanchor="middle",
             textangle=0,
             constraintext="none",
-            textfont={"size": 10.5, "color": "#ffffff", "family": "Segoe UI"},
+            textfont={"size": 13, "color": "#ffffff", "family": "Segoe UI"},
             hovertemplate=hover_tmpl,
         )
     )
@@ -3996,7 +3996,7 @@ def create_imperative_chart(current_data):
             insidetextanchor="middle",
             textangle=0,
             constraintext="none",
-            textfont={"size": 10, "color": "#ffffff", "family": "Segoe UI"},
+            textfont={"size": 13, "color": "#ffffff", "family": "Segoe UI"},
             hovertemplate=hover_tmpl,
         )
     )
