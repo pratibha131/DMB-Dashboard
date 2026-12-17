@@ -3264,47 +3264,25 @@ def get_strategic_executive_insights(selected_month):
 
             # Lowlights: turned red in selected_month (after being green)
             if rc_count == 1:
-                if len(runs) == 1:
-                    msg = f"{kpi}: Turned red in {cur_m_lbl}."
-                    lowlight_items.append((0, str(kpi), msg))
-                elif len(runs) == 2 and runs[0][0] == "Met":
-                    prev_g_months = runs[0][1]
-                    msg = (
-                        f"{kpi}: Green {_fmt_from_to(prev_g_months)}, "
-                        f"then turned red in {cur_m_lbl}."
-                    )
-                    lowlight_items.append((-len(prev_g_months), str(kpi), msg))
-                elif len(runs) == 3 and runs[0][0] == "Not Met" and runs[1][0] == "Met":
-                    prev_r_months = runs[0][1]
-                    prev_g_months = runs[1][1]
+                if len(runs) >= 3 and runs[-2][0] == "Met" and runs[-3][0] == "Not Met":
+                    prev_r_months = runs[-3][1]
+                    prev_g_months = runs[-2][1]
                     msg = (
                         f"{kpi}: Red {_fmt_from_to(prev_r_months)}, "
                         f"recovered to green {_fmt_from_to(prev_g_months)}, "
                         f"then turned red again in {cur_m_lbl}."
                     )
                     lowlight_items.append((-len(prev_g_months), str(kpi), msg))
-                else:
-                    prior_runs = runs[:-1]
-                    parts = []
-                    for idx_r, (st_r, m_list) in enumerate(prior_runs):
-                        span = _fmt_month_span(m_list)
-                        if idx_r == 0:
-                            label = "Green" if st_r == "Met" else "Red"
-                            parts.append(f"{label} in {span}")
-                        elif idx_r == len(prior_runs) - 1 and st_r == "Met":
-                            parts.append(f"recovered to green in {span}")
-                        else:
-                            label = "green" if st_r == "Met" else "red"
-                            parts.append(f"{label} in {span}")
-                    had_prior_red = any(st_r == "Not Met" for st_r, _ in prior_runs)
-                    end_phrase = (
-                        f"then turned red again in {cur_m_lbl}."
-                        if had_prior_red
-                        else f"then turned red in {cur_m_lbl}."
+                elif len(runs) >= 2 and runs[-2][0] == "Met":
+                    prev_g_months = runs[-2][1]
+                    msg = (
+                        f"{kpi}: Green {_fmt_from_to(prev_g_months)}, "
+                        f"then turned red in {cur_m_lbl}."
                     )
-                    msg = f"{kpi}: {', '.join(parts)}, {end_phrase}"
-                    prev_g_len = len(runs[-2][1]) if len(runs) >= 2 and runs[-2][0] == "Met" else 0
-                    lowlight_items.append((-prev_g_len, str(kpi), msg))
+                    lowlight_items.append((-len(prev_g_months), str(kpi), msg))
+                else:
+                    msg = f"{kpi}: Turned red in {cur_m_lbl}."
+                    lowlight_items.append((0, str(kpi), msg))
 
             # Concerns: continuously red for 2+ consecutive reported months ending at selected_month
             if rc_count >= 2:
