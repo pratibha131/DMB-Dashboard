@@ -3830,7 +3830,7 @@ def create_imperative_chart(current_data):
             font={"size": 13, "color": "#8298a9"},
         )
         empty_figure.update_layout(
-            height=245,
+            height=275,
             margin={"l": 20, "r": 20, "t": 20, "b": 20},
             paper_bgcolor="rgba(0,0,0,0)",
             plot_bgcolor="rgba(0,0,0,0)",
@@ -3846,29 +3846,42 @@ def create_imperative_chart(current_data):
             "strategic_imperative",
         ] = "Drive growth through Commercial Excellence"
 
-    total_df = (
+    data["_is_met"] = data["is_met"].eq(True) if "is_met" in data.columns else False
+    data["_is_not_met"] = (
+        (~data["_is_met"]) & data["status"].eq("Not Met")
+        if "status" in data.columns
+        else False
+    )
+    data["_is_not_filled"] = (~data["_is_met"]) & (~data["_is_not_met"])
+
+    summary = (
         data.groupby(
             "strategic_imperative",
             sort=False,
             as_index=False,
         )
-        .agg(total=("kpi_name", "count"))
-    )
-
-    met_df = (
-        data[data["is_met"].eq(True)]
-        .groupby(
-            "strategic_imperative",
-            sort=False,
-            as_index=False,
+        .agg(
+            total=("kpi_name", "count"),
+            met=("_is_met", "sum"),
+            not_met=("_is_not_met", "sum"),
+            not_filled=("_is_not_filled", "sum"),
         )
-        .agg(met=("kpi_name", "count"))
     )
+    summary["met"] = summary["met"].astype(int)
+    summary["not_met"] = summary["not_met"].astype(int)
+    summary["not_filled"] = summary["not_filled"].astype(int)
+    summary["total"] = summary["total"].astype(int)
 
-    summary = total_df.merge(met_df, on="strategic_imperative", how="left")
-    summary["met"] = summary["met"].fillna(0).astype(int)
-    summary["percentage"] = summary.apply(
-        lambda r: (r["met"] / r["total"] * 100) if r["total"] > 0 else 0.0,
+    summary["met_pct"] = summary.apply(
+        lambda r: (r["met"] / r["total"] * 100.0) if r["total"] > 0 else 0.0,
+        axis=1,
+    )
+    summary["not_met_pct"] = summary.apply(
+        lambda r: (r["not_met"] / r["total"] * 100.0) if r["total"] > 0 else 0.0,
+        axis=1,
+    )
+    summary["not_filled_pct"] = summary.apply(
+        lambda r: (r["not_filled"] / r["total"] * 100.0) if r["total"] > 0 else 0.0,
         axis=1,
     )
 
@@ -3876,6 +3889,7 @@ def create_imperative_chart(current_data):
         "Customer Focus",
         "Drive growth through Commercial Excellence",
         "Environmental, Social & Governance",
+        "Environmental, Social & Governance (ESG)",
         "Improve Deliverability & Profitability",
         "Patient Safety & Quality",
         "Roadmap competitiveness & Innovation agility",
@@ -3887,18 +3901,12 @@ def create_imperative_chart(current_data):
 
     compact_labels = {
         "Customer Focus": "Customer<br>Focus",
-        "Drive growth through Commercial Excellence": (
-            "Commercial<br>Excellence"
-        ),
-        "Improve Deliverability & Profitability": (
-            "Deliverability &<br>Profitability"
-        ),
-        "Patient Safety & Quality": "Patient Safety<br>& Quality",
-        "Roadmap competitiveness & Innovation agility": (
-            "Roadmap &<br>Innovation"
-        ),
-        "Environmental, Social & Governance": "Environmental,<br>Social & Governance",
-        "Environmental, Social & Governance (ESG)": "Environmental,<br>Social & Governance",
+        "Drive growth through Commercial Excellence": "Commercial<br>Excellence",
+        "Improve Deliverability & Profitability": "Deliverability &<br>Profitability",
+        "Patient Safety & Quality": "Patient<br>Safety &<br>Quality",
+        "Roadmap competitiveness & Innovation agility": "Roadmap &<br>Innovation",
+        "Environmental, Social & Governance": "Environmental,<br>Social &<br>Governance",
+        "Environmental, Social & Governance (ESG)": "Environmental,<br>Social &<br>Governance",
     }
 
     summary["chart_label"] = summary["strategic_imperative"].map(
@@ -3906,70 +3914,161 @@ def create_imperative_chart(current_data):
     )
 
     custom_data = summary[
-        ["strategic_imperative", "met", "total"]
+        ["strategic_imperative", "met", "not_met", "not_filled", "total", "met_pct"]
     ].to_numpy()
 
-    figure = go.Figure(
+    met_texts = [
+        f"Met<br><b>{int(m)}</b>" if m > 0 else ""
+        for m in summary["met"]
+    ]
+    not_met_texts = [
+        f"Not met<br><b>{int(nm)}</b>" if nm > 0 else ""
+        for nm in summary["not_met"]
+    ]
+    not_filled_texts = [
+        f"Not filled<br><b>{int(nf)}</b>" if nf > 0 else ""
+        for nf in summary["not_filled"]
+    ]
+
+    hover_tmpl = (
+        "<b>%{customdata[0]}</b><br>"
+        "Met: %{customdata[1]}<br>"
+        "Not met: %{customdata[2]}<br>"
+        "Not filled: %{customdata[3]}<br>"
+        "Met %: %{customdata[5]:.1f}% (%{customdata[1]} of %{customdata[4]})"
+        "<extra></extra>"
+    )
+
+    figure = go.Figure()
+
+    figure.add_trace(
         go.Bar(
+            name="Met",
             x=summary["chart_label"],
-            y=summary["percentage"],
+            y=summary["met_pct"],
             customdata=custom_data,
             marker={
-                "color": [
-                    "#168b69" if percentage >= GAUGE_TARGET else "#dc3d56"
-                    for percentage in summary["percentage"]
-                ],
+                "color": "#168b69",
                 "line": {"color": "#ffffff", "width": 1},
             },
-            text=summary["percentage"].map(format_percentage),
-            textposition="outside",
-            textfont={"size": 12, "color": "#000000"},
-            cliponaxis=False,
-            hovertemplate=(
-                "<b>%{customdata[0]}</b><br>"
-                "KPIs met: %{customdata[1]} of %{customdata[2]}"
-                "<extra></extra>"
-            ),
+            text=met_texts,
+            textposition="inside",
+            insidetextanchor="middle",
+            textangle=0,
+            constraintext="none",
+            textfont={"size": 10.5, "color": "#ffffff", "family": "Segoe UI"},
+            hovertemplate=hover_tmpl,
         )
     )
 
+    figure.add_trace(
+        go.Bar(
+            name="Not met",
+            x=summary["chart_label"],
+            y=summary["not_met_pct"],
+            customdata=custom_data,
+            marker={
+                "color": "#dc3d56",
+                "line": {"color": "#ffffff", "width": 1},
+            },
+            text=not_met_texts,
+            textposition="inside",
+            insidetextanchor="middle",
+            textangle=0,
+            constraintext="none",
+            textfont={"size": 10.5, "color": "#ffffff", "family": "Segoe UI"},
+            hovertemplate=hover_tmpl,
+        )
+    )
+
+    figure.add_trace(
+        go.Bar(
+            name="Not filled",
+            x=summary["chart_label"],
+            y=summary["not_filled_pct"],
+            customdata=custom_data,
+            marker={
+                "color": "#8da2b5",
+                "line": {"color": "#ffffff", "width": 1},
+            },
+            text=not_filled_texts,
+            textposition="inside",
+            insidetextanchor="middle",
+            textangle=0,
+            constraintext="none",
+            textfont={"size": 10, "color": "#ffffff", "family": "Segoe UI"},
+            hovertemplate=hover_tmpl,
+        )
+    )
+
+    # Top Met % label directly above each 100% stacked vertical bar
+    for _, row in summary.iterrows():
+        figure.add_annotation(
+            x=row["chart_label"],
+            y=103,
+            text=f"<b>{format_percentage(row['met_pct'])}</b>",
+            showarrow=False,
+            yanchor="bottom",
+            font={
+                "family": "Segoe UI",
+                "size": 12,
+                "color": "#000000",
+            },
+        )
+
     figure.update_layout(
-        height=245,
-        margin={"l": 42, "r": 14, "t": 25, "b": 66},
+        barmode="stack",
+        height=275,
+        margin={"l": 40, "r": 10, "t": 24, "b": 84},
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
-        bargap=0.34,
+        bargap=0.22,
         hovermode="closest",
         hoverlabel={
             "bgcolor": "#ffffff",
             "bordercolor": "#b8c9d6",
             "font": {
                 "family": "Segoe UI",
-                "size": 13,
+                "size": 12.5,
                 "color": "#000000",
             },
             "align": "left",
         },
         dragmode=False,
-        showlegend=False,
-        uniformtext={"minsize": 9, "mode": "show"},
+        showlegend=True,
+        legend={
+            "orientation": "h",
+            "x": 0.5,
+            "xanchor": "center",
+            "y": -0.34,
+            "yanchor": "top",
+            "bgcolor": "#ffffff",
+            "bordercolor": "#cfdbe4",
+            "borderwidth": 1,
+            "font": {"size": 10.5, "color": "#000000", "family": "Segoe UI"},
+            "itemsizing": "constant",
+            "traceorder": "normal",
+        },
         xaxis={
             "showgrid": False,
             "zeroline": False,
             "fixedrange": True,
-            "tickfont": {"size": 10, "color": "#000000"},
-            "automargin": True,
+            "tickangle": 0,
+            "tickfont": {"size": 9.5, "color": "#000000"},
+            "automargin": False,
         },
         yaxis={
-            "range": [0, 110],
+            "range": [0, 118],
             "tickmode": "array",
             "tickvals": [0, 25, 50, 75, 100],
             "ticktext": ["0%", "25%", "50%", "75%", "100%"],
             "gridcolor": "#dce6ed",
             "gridwidth": 1,
-            "zeroline": False,
+            "zeroline": True,
+            "zerolinecolor": "#c7d6e2",
+            "zerolinewidth": 1,
             "fixedrange": True,
-            "tickfont": {"size": 10, "color": "#000000"},
+            "tickfont": {"size": 9.5, "color": "#000000"},
         },
         font={"family": "Segoe UI", "color": "#000000"},
     )
