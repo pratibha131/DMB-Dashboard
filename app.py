@@ -3165,6 +3165,13 @@ def get_strategic_executive_insights(selected_month):
             return pd.Timestamp(months_list[0]).strftime("%b")
         return f"{pd.Timestamp(months_list[0]).strftime('%b')}–{pd.Timestamp(months_list[-1]).strftime('%b')}"
 
+    def _fmt_from_to(months_list):
+        if not months_list:
+            return ""
+        if len(months_list) == 1:
+            return f"in {pd.Timestamp(months_list[0]).strftime('%b')}"
+        return f"from {pd.Timestamp(months_list[0]).strftime('%b')} to {pd.Timestamp(months_list[-1]).strftime('%b')}"
+
     if not strat_df.empty:
         df = strat_df.sort_values(["kpi_name", "reporting_month"]).copy()
         df["has_data"] = df["actual"].notna()
@@ -3207,77 +3214,94 @@ def get_strategic_executive_insights(selected_month):
         if valid_up_to_curr.empty:
             continue
 
-        # 1. Highlights:
-        # On target in selected_month (green streak ending at selected_month) after a prior red streak
+        # Group consecutive status runs chronologically: [(status, [month_ts, ...]), ...]
+        runs = []
+        for _, row in valid_up_to_curr.iterrows():
+            st = row["status"]
+            m_ts = row[month_col]
+            if runs and runs[-1][0] == st:
+                runs[-1][1].append(m_ts)
+            else:
+                runs.append((st, [m_ts]))
+
+        # 1. Highlights (red to green):
+        # Currently Met after a prior Not Met run
         if curr_status == "Met":
-            green_months = []
-            idx = len(valid_up_to_curr) - 1
-            while idx >= 0 and valid_up_to_curr.iloc[idx]["status"] == "Met":
-                green_months.append(valid_up_to_curr.iloc[idx][month_col])
-                idx -= 1
-            green_months.reverse()
+            g_months = runs[-1][1]
+            g_count = len(g_months)
+            g_span = _fmt_month_span(g_months)
 
-            prior_red_months = []
-            while idx >= 0 and valid_up_to_curr.iloc[idx]["status"] == "Not Met":
-                prior_red_months.append(valid_up_to_curr.iloc[idx][month_col])
-                idx -= 1
-            prior_red_months.reverse()
-
-            g_count = len(green_months)
-            r_count = len(prior_red_months)
-            g_unit = "month" if g_count == 1 else "months"
-            g_span = _fmt_month_span(green_months)
-
-            if r_count >= 2:
-                r_span = _fmt_month_span(prior_red_months)
-                msg = f"{kpi}: On target for {g_count} consecutive {g_unit} ({g_span}) after {r_count} months red ({r_span})."
-                highlight_items.append((g_count, -r_count, str(kpi), msg))
-            elif r_count == 1:
-                r_m = pd.Timestamp(prior_red_months[0]).strftime("%b")
-                msg = f"{kpi}: On target for {g_count} consecutive {g_unit} ({g_span}) after being red in {r_m}."
+            if len(runs) >= 2 and runs[-2][0] == "Not Met":
+                r_months = runs[-2][1]
+                r_count = len(r_months)
+                r_span = _fmt_month_span(r_months)
+                r_part = (
+                    f"Red for {r_count} consecutive months ({r_span})"
+                    if r_count >= 2
+                    else f"Red in {r_span}"
+                )
+                g_part = (
+                    f"then green for {g_count} consecutive months ({g_span})"
+                    if g_count >= 2
+                    else f"then turned green in {g_span}"
+                )
+                msg = f"{kpi}: {r_part}, {g_part}."
                 highlight_items.append((g_count, -r_count, str(kpi), msg))
             else:
-                msg = f"{kpi}: On target for {g_count} consecutive {g_unit} ({g_span})."
+                g_part = (
+                    f"Green for {g_count} consecutive months ({g_span})"
+                    if g_count >= 2
+                    else f"Green in {g_span}"
+                )
+                msg = f"{kpi}: {g_part}."
                 fallback_green_items.append((-g_count, str(kpi), msg))
 
         # 2. Lowlights & 3. Concerns:
         elif curr_status == "Not Met":
-            prev_valid = valid_up_to_curr.iloc[:-1]
-            prev_status = prev_valid.iloc[-1]["status"] if not prev_valid.empty else None
+            r_months = runs[-1][1]
+            rc_count = len(r_months)
+            rc_span = _fmt_month_span(r_months)
 
-            # Lowlights: turned red in selected_month after being green
-            if prev_status == "Met":
-                prior_green_months = []
-                idx = len(prev_valid) - 1
-                while idx >= 0 and prev_valid.iloc[idx]["status"] == "Met":
-                    prior_green_months.append(prev_valid.iloc[idx][month_col])
-                    idx -= 1
-                prior_green_months.reverse()
-
-                pg_count = len(prior_green_months)
-                if pg_count >= 2:
-                    pg_span = _fmt_month_span(prior_green_months)
-                    msg = f"{kpi}: {pg_count} consecutive months ({pg_span}) were green and then turned red in {cur_m_lbl}."
+            # Lowlights: turned red in selected_month (after being green)
+            if rc_count == 1:
+                if len(runs) >= 3 and runs[-2][0] == "Met" and runs[-3][0] == "Not Met":
+                    prev_r_months = runs[-3][1]
+                    prev_g_months = runs[-2][1]
+                    msg = (
+                        f"{kpi}: Red {_fmt_from_to(prev_r_months)}, "
+                        f"recovered to green {_fmt_from_to(prev_g_months)}, "
+                        f"then turned red again in {cur_m_lbl}."
+                    )
+                    lowlight_items.append((-len(prev_g_months), str(kpi), msg))
+                elif len(runs) >= 2 and runs[-2][0] == "Met":
+                    prev_g_months = runs[-2][1]
+                    msg = (
+                        f"{kpi}: Green {_fmt_from_to(prev_g_months)}, "
+                        f"then turned red in {cur_m_lbl}."
+                    )
+                    lowlight_items.append((-len(prev_g_months), str(kpi), msg))
                 else:
-                    pg_m = pd.Timestamp(prior_green_months[0]).strftime("%b")
-                    msg = f"{kpi} turned red in {cur_m_lbl} (after being green in {pg_m})."
-                lowlight_items.append((-pg_count, str(kpi), msg))
-            elif prev_status is None:
-                msg = f"{kpi} turned red in {cur_m_lbl}."
-                lowlight_items.append((0, str(kpi), msg))
+                    msg = f"{kpi}: Turned red in {cur_m_lbl}."
+                    lowlight_items.append((0, str(kpi), msg))
 
             # Concerns: continuously red for 2+ consecutive reported months ending at selected_month
-            red_months = []
-            idx = len(valid_up_to_curr) - 1
-            while idx >= 0 and valid_up_to_curr.iloc[idx]["status"] == "Not Met":
-                red_months.append(valid_up_to_curr.iloc[idx][month_col])
-                idx -= 1
-            red_months.reverse()
-
-            rc_count = len(red_months)
             if rc_count >= 2:
-                rc_span = _fmt_month_span(red_months)
-                msg = f"{kpi}: Continuously red for {rc_count} consecutive months ({rc_span})."
+                if len(runs) >= 3 and runs[-2][0] == "Met" and runs[-3][0] == "Not Met":
+                    prev_r_months = runs[-3][1]
+                    prev_g_months = runs[-2][1]
+                    msg = (
+                        f"{kpi}: Red in {_fmt_month_span(prev_r_months)}, "
+                        f"turned green in {_fmt_month_span(prev_g_months)}, "
+                        f"then remained red for {rc_count} consecutive months ({rc_span})."
+                    )
+                elif len(runs) == 2 and runs[-2][0] == "Met":
+                    prev_g_months = runs[-2][1]
+                    msg = (
+                        f"{kpi}: Green in {_fmt_month_span(prev_g_months)}, "
+                        f"then remained red for {rc_count} consecutive months ({rc_span})."
+                    )
+                else:
+                    msg = f"{kpi}: Red for {rc_count} consecutive months ({rc_span})."
                 concern_items.append((-rc_count, str(kpi), msg))
 
     highlight_items.sort(key=lambda x: (x[0], x[1], x[2]))
