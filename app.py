@@ -3967,7 +3967,7 @@ def create_imperative_chart(current_data):
 
     figure.add_trace(
         go.Bar(
-            name="Met",
+            name="<b>Met</b>",
             x=summary["chart_label"],
             y=summary["met_pct"],
             customdata=custom_data,
@@ -3987,7 +3987,7 @@ def create_imperative_chart(current_data):
 
     figure.add_trace(
         go.Bar(
-            name="Not met",
+            name="<b>Not met</b>",
             x=summary["chart_label"],
             y=summary["not_met_pct"],
             customdata=custom_data,
@@ -4007,7 +4007,7 @@ def create_imperative_chart(current_data):
 
     figure.add_trace(
         go.Bar(
-            name="Not filled",
+            name="<b>Not filled</b>",
             x=summary["chart_label"],
             y=summary["not_filled_pct"],
             customdata=custom_data,
@@ -4069,7 +4069,7 @@ def create_imperative_chart(current_data):
             "bgcolor": "#ffffff",
             "bordercolor": "#cfdbe4",
             "borderwidth": 1,
-            "font": {"size": 10.5, "color": "#000000", "family": "Segoe UI"},
+            "font": {"size": 11.5, "color": "#000000", "family": "Segoe UI"},
             "itemsizing": "constant",
             "traceorder": "normal",
         },
